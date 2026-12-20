@@ -8,7 +8,7 @@ USE_PROCD=1
 
 PROG="/usr/sbin/zte-iptv-msd"
 STATE_DIR="/var/run/zte-iptv-msd"
-NFT_HOOK_IN="/usr/share/nftables.d/chain-prepend/input/21-zte-iptv-msd.nft"
+NFT_HOOK_IN="/usr/share/nftables.d/chain-pre/input/21-zte-iptv-msd.nft"
 # Matches hub_start_fcc() local RTP/RTCP port pool in zte_iptv_msd.c (32000..52063)
 FCC_UDP_PORT_RANGE="32000-52063"
 
@@ -109,7 +109,7 @@ write_fw4_input_hook() {
 		return 0
 	fi
 
-	mkdir -p /usr/share/nftables.d/chain-prepend/input
+	mkdir -p /usr/share/nftables.d/chain-pre/input
 	cat > "$NFT_HOOK_IN" <<-EOF
 	# Managed by zte-iptv-msd (pure fw4)
 	EOF
@@ -252,6 +252,10 @@ start_service() {
 		cur_rmem="$(cat /proc/sys/net/core/rmem_max 2>/dev/null || echo 0)"
 		[ "$cur_rmem" -lt "$rmem_need" ] && echo "$rmem_need" > /proc/sys/net/core/rmem_max 2>/dev/null || true
 	fi
+	if [ -w /proc/sys/net/core/wmem_max ]; then
+		cur_rmem="$(cat /proc/sys/net/core/wmem_max 2>/dev/null || echo 0)"
+		[ "$cur_rmem" -lt "$rmem_need" ] && echo "$rmem_need" > /proc/sys/net/core/wmem_max 2>/dev/null || true
+	fi
 	for d in default "$mcast_dev" "$igmp_dev" "$ucast_dev"; do
 		[ -n "$d" ] && [ -w "/proc/sys/net/ipv4/conf/$d/rp_filter" ] && \
 			echo 0 > "/proc/sys/net/ipv4/conf/$d/rp_filter" 2>/dev/null || true
@@ -294,7 +298,11 @@ start_service() {
 	[ "$en_rtsp" -eq 0 ] && procd_append_param command -X
 	[ -n "$rtsp_ua" ] && procd_append_param command -U "$rtsp_ua"
 	[ -n "$token" ] && procd_append_param command -k "$token"
-	[ "$bind_cpu" != "0" ] && [ -n "$bind_cpu" ] && procd_append_param command -C "$bind_cpu"
+	case "$bind_cpu" in
+		cpu0) procd_append_param command -C 0 ;;
+		""|0) ;;
+		*) procd_append_param command -C "$bind_cpu" ;;
+	esac
 
 	procd_set_param limits nofile="65535 65535"
 	procd_set_param respawn 3600 3 5

@@ -265,7 +265,7 @@ function ensureCss() {
 	var link = document.createElement('link');
 	link.id = CSS_ID;
 	link.rel = 'stylesheet';
-	link.href = L.resource('zte-mesh/zte-mesh.css') + '?v=3.0.0-r5';
+	link.href = L.resource('zte-mesh/zte-mesh.css') + '?v=3.0.0-r7';
 	document.head.appendChild(link);
 }
 
@@ -367,11 +367,18 @@ function backhaulLabel(bh) {
 
 function backhaulStyle(node, online) {
 	var bh = node.backhaul_type;
-	if (online === false || node.blocked) {
+	if (node.blocked) {
 		return {
 			color: 'var(--zmesh-err)',
 			dash: '4,4',
-			label: node.blocked ? '光路已隔离' : '节点离线'
+			label: '光路已隔离'
+		};
+	}
+	if (online === false) {
+		return {
+			color: 'var(--zmesh-muted)',
+			dash: '4,4',
+			label: '节点离线'
 		};
 	}
 	if (node.need_re_pair) {
@@ -633,19 +640,19 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 
 			var linkMeta = st.label;
 			if (isOnline && !n.need_re_pair) {
-				if (n.backhaul_type === 'fttr' && n.is_fttr_onu) {
-					linkMeta = 'FTTR · 2.5G/1.25G';
-					if (n.onu_rx_dbm !== null && n.onu_rx_dbm !== undefined && isFinite(Number(n.onu_rx_dbm)))
-						linkMeta += ' · ' + Number(n.onu_rx_dbm).toFixed(1) + 'dBm';
+				if (n.backhaul_type === 'fttr') {
+					var rxOk = (n.onu_rx_dbm !== null && n.onu_rx_dbm !== undefined && isFinite(Number(n.onu_rx_dbm)) && Number(n.onu_rx_dbm) > -39.5);
+					linkMeta = rxOk ? ('FTTR · 2.5G · ' + Number(n.onu_rx_dbm).toFixed(1) + 'dBm') : 'FTTR · 2.5G/1.25G';
 				} else {
 					var spd = (n.backhaul_type === 'wired') ?
 						formatSpeedShort(n.link_tx_mbps || n.link_rx_mbps) :
 						formatWifiSpeedShort(n.link_tx_mbps || n.link_rx_mbps);
 					if (n.backhaul_type === 'wired') {
+						var bpUp = n.backhaul_port ? String(n.backhaul_port).toUpperCase() : '';
 						if (n.link_port_shared && !spd) {
-							linkMeta = n.backhaul_port ? ('经 ' + n.backhaul_port + ' 有线') : '有线回程';
+							linkMeta = bpUp ? ('经 ' + bpUp + ' 有线') : '有线回程';
 						} else {
-							linkMeta = (n.backhaul_port ? (n.backhaul_port + ' 有线') : '有线回程') + (spd ? (' · ' + spd) : '');
+							linkMeta = (bpUp ? (bpUp + ' 有线') : '有线回程') + (spd ? (' · ' + spd) : '');
 						}
 					} else {
 						linkMeta = st.label + (spd ? (' · ' + spd) : '');
@@ -656,7 +663,8 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 			}
 
 			var gapAvail = Math.max(80, x2 - x1 - 18);
-			var pillW = Math.min(gapAvail, Math.max(76, approxTextPx(linkMeta, 11) + 20));
+			var linkMetaFit = truncPx(linkMeta, gapAvail - 16, 11);
+			var pillW = Math.min(gapAvail, Math.max(76, approxTextPx(linkMetaFit, 11) + 20));
 			svg.appendChild(svgEl('rect', {
 				x: Math.round(mx - pillW / 2),
 				y: my - 11,
@@ -675,7 +683,7 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 				fill: isOnline ? 'var(--zmesh-text)' : 'var(--zmesh-muted)',
 				'font-size': 11,
 				'font-weight': 600
-			}, [ linkMeta ]));
+			}, [ linkMetaFit ]));
 		} else {
 			var isWiredCli = (c.kind === 'client' && c.client.conn_type === 'wired');
 			var isLanCli = (c.kind === 'client' && c.client.conn_type === 'lan');
@@ -734,7 +742,8 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 			var wifiCnt = cliList.filter(function(c) { return c.conn_type !== 'wired' && c.conn_type !== 'lan'; }).length;
 			var lanCnt = cliList.filter(function(c) { return c.conn_type === 'lan'; }).length;
 			var wiredCnt = cliList.length - wifiCnt - lanCnt;
-			var titlePrefix = isRoot ? (n.role === 'master' ? '[主控AC] ' : '[主路由] ') : (isOnline ? '' : '[离线] ');
+			var isCtrlRoot = isRoot && (n.role === 'controller' || n.role === 'master');
+			var titlePrefix = isCtrlRoot ? (n.role === 'master' ? '[有线主路由] ' : '[主路由] ') : (isOnline ? '' : '[离线] ');
 			var titleStr = truncPx(titlePrefix + (n.alias || n.hostname || n.node_id), 182, 13);
 			var oemRealName = (n.proto && isOemStockProto(n.proto)) ?
 				(protoTag(n) + (n.oem_name && n.oem_name !== protoTag(n) ? (' · ' + n.oem_name) : '')) :
@@ -750,13 +759,16 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 			} else if (isOnline) {
 				if (n.is_fttr_onu) {
 					var upUnis = (n.fttr_unis || []).filter(function(u) { return !!u.link; }).length;
-					bottomText = (n.optical_health ? n.optical_health.label : '光路在线') + ' · UNI在线: ' + upUnis;
+					bottomText = (n.optical_health ? n.optical_health.label : '光路在线') + (upUnis > 0 ? (' · UNI在线: ' + upUnis) : '');
+				} else if (n.fttr_merged && n.optical_health && n.optical_health.level !== 'ok') {
+					bottomText = n.optical_health.label + ' · 终端 ' + cliList.length + ' 台';
+					bottomFill = n.optical_health.level === 'err' ? 'var(--zmesh-err)' : 'var(--zmesh-warn)';
 				} else if (n.role === 'master') {
-					bottomText = cliList.length ? ('纯主控AC · 局域网终端 ' + cliList.length + ' 台') : '纯主控下发模式 (本机无线独立)';
+					bottomText = cliList.length ? ('有线主路由 · 局域网终端 ' + cliList.length + ' 台') : '有线主路由模式 (本机无线独立)';
 				} else if (wifiCnt > 0 && (wiredCnt + lanCnt) > 0) {
 					bottomText = '无线 ' + wifiCnt + ' 台 · ' + (lanCnt > 0 ? '局域网 ' : '有线 ') + (wiredCnt + lanCnt) + ' 台';
 				} else {
-					bottomText = '关联终端: ' + cliList.length + ' 台';
+					bottomText = (n.fttr_merged ? 'FTTR 光回程 · ' : '') + '关联终端: ' + cliList.length + ' 台';
 				}
 			}
 
@@ -767,7 +779,7 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 				height: 26,
 				preserveAspectRatio: 'xMidYMid meet'
 			});
-			var isZteNode = (n.proto === 'zte-1905' || (n.vendor && /zte/i.test(n.vendor)) || (n.model && /zte|sr1010|sr7015|g7615|f7615|g7715/i.test(n.model)));
+			var isZteNode = (n.proto === 'zte-1905' || (n.vendor && /zte/i.test(n.vendor)) || (n.model && /zte|sr1010|sr7015|g7615|f7615|g7715|g100/i.test(n.model)));
 			var initRouter = resolveRouterInitialIcon(n, isZteNode);
 			setSvgImageHref(iconImg, initRouter.src, initRouter.fallback);
 			pendingIcons.push({ el: iconImg, mac: n.al_mac || n.br_mac || '', opts: { isRouter: true }, isZte: isZteNode, fallback: initRouter.fallback });
@@ -780,7 +792,7 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 					width: item.w,
 					height: item.h,
 					rx: 12,
-					fill: 'var(--zmesh-surface)',
+					fill: isOnline ? 'var(--zmesh-surface)' : 'var(--zmesh-surface-alt)',
 					stroke: stroke,
 					'stroke-width': isRoot ? 2.4 : 1.9,
 					'stroke-dasharray': isOnline ? null : '5,4'
@@ -791,7 +803,7 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 					width: 38,
 					height: 38,
 					rx: 9,
-					fill: '#ffffff',
+					fill: isOnline ? '#ffffff' : 'var(--zmesh-surface)',
 					stroke: 'var(--zmesh-border)',
 					'stroke-width': 1
 				}),
@@ -799,7 +811,7 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 				svgEl('text', {
 					x: txLeft,
 					y: item.y + 24,
-					fill: 'var(--zmesh-text)',
+					fill: isOnline ? 'var(--zmesh-text)' : 'var(--zmesh-muted)',
 					'font-size': 13,
 					'font-weight': 700
 				}, [ titleStr ]),
@@ -825,16 +837,17 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 				}, [ truncPx(bottomText, 198, 10.8) ])
 			];
 
-			if (!n.is_fttr_onu && (n.light_state === 1 || n.light_state === 0)) {
-				children.push(svgEl('circle', {
-					cx: item.x + item.w - 14,
-					cy: item.y + 15,
-					r: 4.5,
-					fill: n.light_state === 1 ? 'var(--zmesh-ok)' : 'var(--zmesh-muted)'
-				}));
-			}
+			var dotFill = n.blocked ? 'var(--zmesh-err)' : (isOnline ? 'var(--zmesh-ok)' : 'var(--zmesh-muted)');
+			var dotTip = n.blocked ? '光路已隔离' : (isOnline ? '在线' : '离线');
+			children.push(svgEl('circle', {
+				cx: item.x + item.w - 14,
+				cy: item.y + 15,
+				r: 4.5,
+				fill: dotFill
+			}, [ svgEl('title', {}, [ dotTip ]) ]));
 
-			var g = svgEl('g', { 'style': 'cursor:pointer;' + (isOnline ? '' : 'opacity:0.68;') }, children);
+			var gStyle = 'cursor:pointer;' + (isOnline ? '' : (n.blocked ? 'opacity:0.78;' : 'opacity:0.72;filter:grayscale(1);'));
+			var g = svgEl('g', { 'style': gStyle }, children);
 			if (typeof onSelectNode === 'function')
 				g.addEventListener('click', function() { onSelectNode(n); });
 			svg.appendChild(g);
@@ -984,6 +997,10 @@ function renderClientBandPills(c) {
 		if (c.kv_11k || c.kv_11v)
 			out.push(pill('muted', (c.kv_11k && c.kv_11v) ? '11k/v' : (c.kv_11v ? '11v' : '11k')));
 	}
+	if (c.pinned_node)
+		out.push(pill('cyan', '锁节点:' + (c.pinned_node_name || c.pinned_node)));
+	if (c.pinned_band === '2g' || c.pinned_band === '5g')
+		out.push(pill('purple', c.pinned_band === '2g' ? '锁2.4G' : '锁5G'));
 	if (c.blocked)
 		out.push(pill('err', '已封禁'));
 	return out;
@@ -1005,10 +1022,17 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 	if (steerCandidates.length > 0)
 		initTarget = steerCandidates[0].node_id;
 
+	var pinCandidates = nodes.filter(function(n) {
+		return !n.is_fttr_onu && n.role !== 'master' &&
+		       n.proto !== 'ext-ap' &&
+		       Array.isArray(n.radios) && n.radios.length > 0;
+	});
 	var data = {
 		client: {
 			alias: c.alias || '',
-			target_node: initTarget
+			target_node: initTarget,
+			pinned_node: c.pinned_node || '',
+			pinned_band: c.pinned_band || ''
 		}
 	};
 	var m = new form.JSONMap(data, null);
@@ -1018,6 +1042,18 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 	o = s.option(form.Value, 'alias', '终端备注名称');
 	o.placeholder = c.hostname || c.ip || c.mac || '例如：客厅电视 / 我的手机（留空恢复主机名）';
 	o.rmempty = true;
+
+	if (isWifi && pinCandidates.length > 0) {
+		o = s.option(form.ListValue, 'pinned_node', '绑定接入点（锁定节点）');
+		o.value('', '不绑定（允许自由漫游）');
+		pinCandidates.forEach(function(pn) {
+			o.value(pn.node_id, (pn.alias || pn.hostname || pn.node_id) + ' (' + protoTag(pn) + ')');
+		});
+		o = s.option(form.ListValue, 'pinned_band', '频段偏好');
+		o.value('', '自动选择');
+		o.value('5g', '优先 / 锁定 5G');
+		o.value('2g', '优先 / 锁定 2.4G');
+	}
 
 	if (canSteer && steerCandidates.length > 0) {
 		o = s.option(form.ListValue, 'target_node', '802.11v 漫游引导目标节点');
@@ -1068,6 +1104,28 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 					});
 				})
 			}, '引导漫游至所选节点'));
+		}
+		if (isWifi && pinCandidates.length > 0) {
+			actionGroup.push(E('button', {
+				'type': 'button',
+				'class': 'btn zmesh-btn',
+				'click': ui.createHandlerFn(m, function() {
+					errEl.style.display = 'none';
+					return m.save(null, true).then(function() {
+						var pn = data.client.pinned_node || '';
+						var pb = data.client.pinned_band || '';
+						return execClientRpc({
+							mac: c.mac,
+							action: 'set_pin',
+							target_node_id: pn,
+							pinned_band: pb
+						}, (pn || pb) ? '终端接入点绑定策略已保存并下发' : '已解除终端接入点绑定');
+					}).catch(function(err) {
+						errEl.textContent = (err && err.message) ? err.message : '请检查输入字段格式';
+						errEl.style.display = '';
+					});
+				})
+			}, '应用接入点绑定'));
 		}
 		if (canKick) {
 			actionGroup.push(E('button', {
@@ -1138,7 +1196,7 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 					saveBtn
 				])
 			])
-		], 'cbi-modal');
+		], 'cbi-modal', 'zmesh-modal-md');
 	});
 }
 

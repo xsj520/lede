@@ -453,8 +453,21 @@ return view.extend({
 			: '-';
 
 		var loidLabel = (drv.loid ? (drv.loid + ' · ') : '') + formatAuthStatus(drv, pond);
+		var ctrlStateMap = {
+			ready: _('Ready'),
+			idle: _('Idle'),
+			starting: _('Starting'),
+			waiting_link: _('Waiting for link'),
+			waiting_o5: _('Waiting for O5'),
+			provisioning: _('Provisioning'),
+			auth_failed: _('Auth Failed'),
+			disabled: _('Disabled'),
+			oam_auth: _('OAM Auth'),
+			oam_discovery: _('OAM Discovery')
+		};
+		var ctrlState = pond ? (pond.backend_state || 'idle') : '';
 		var ctrlPlane = pond
-			? ((pond.protocol || 'omci').toUpperCase() + ' · ' + (pond.backend_state || 'idle'))
+			? ((pond.protocol || 'omci').toUpperCase() + ' · ' + (ctrlStateMap[ctrlState] || ctrlState))
 			: _('Stopped');
 
 		var modelBadge = (fac.model || '') + (fac.hw_ver ? ' (' + fac.hw_ver + ')' : '');
@@ -664,7 +677,8 @@ return view.extend({
 		var drvInit = api.flagOn(drv.initialized);
 		var serdesInactive = !drv.present || !drvInit || drv.init_stage === 'disabled';
 		var rxLos = api.flagOn(drv.rx_los);
-		var opsd = api.flagOn(drv.bosa_opsd);
+		var hasOpsd = drv.bosa_opsd !== undefined && drv.bosa_opsd !== null && drv.bosa_opsd !== '';
+		var opsd = hasOpsd && api.flagOn(drv.bosa_opsd);
 		var txOn = api.flagOn(drv.tx_enabled);
 		var pll = api.flagOn(drv.pll_locked);
 		var cdr = api.flagOn(drv.cdr_locked);
@@ -700,7 +714,8 @@ return view.extend({
 		} else {
 			signalCells = [
 				renderSignalCell('LOS', !rxLos, _('OK'), _('ALARM'), false),
-				renderSignalCell('OPSD', opsd, _('ON'), _('OFF'), true),
+				hasOpsd ? renderSignalCell('OPSD', opsd, _('ON'), _('OFF'), true)
+				        : renderMutedSignalCell('OPSD', _('N/A')),
 				renderSignalCell('TX', txOn, _('ON'), _('OFF'), true),
 				renderSignalCell('PLL', pll, _('LOCKED'), _('UNLOCKED'), false),
 				renderSignalCell('CDR', cdr, _('LOCKED'), _('UNLOCKED'), true),

@@ -195,7 +195,7 @@ return view.extend({
 				E('strong', {}, bandLabel + ' 频段'),
 				!is1905 ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, '关闭该频段'), disChk ]) : '',
 				E('div', { 'class': 'zmesh-row' }, [ E('label', {}, '信道设置'), chSel ]),
-				(!is1905 || isTp) ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, '频宽模式'), htSel ]) : '',
+				(!is1905 || isTp || node.proto === 'zte-1905') ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, '频宽模式'), htSel ]) : '',
 				isTp
 					? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, '信号强度'), pwrLvSel ])
 					: E('div', { 'class': 'zmesh-row' }, [ E('label', {}, '发射功率 (1~30 dBm)'), pwrIn ]),
@@ -212,6 +212,7 @@ return view.extend({
 				var payload = {
 					node_id: node.node_id,
 					alias: aliasIn.value,
+					fttr_sn: node.fttr_sn || '',
 					alias_only: aliasOnly
 				};
 				if (!aliasOnly) {
@@ -498,7 +499,8 @@ return view.extend({
 		return api.meshAction({
 			cmd: cmd,
 			node_id: node ? node.node_id : '',
-			onu_id: (node && node.fttr_onu_id !== undefined) ? node.fttr_onu_id : -1
+			onu_id: (node && node.fttr_onu_id !== undefined) ? node.fttr_onu_id : -1,
+			olt_node_id: (node && node.fttr_olt_node_id) ? node.fttr_olt_node_id : ''
 		}).then(function(r) {
 			if (r && r.ok === false) {
 				ui.addTimeLimitedNotification(null, E('p', {}, r.error || (label + '失败')), 4000, 'danger');
@@ -526,19 +528,23 @@ return view.extend({
 			var isExtAp = (n.proto === 'ext-ap');
 			var nodeAdminUrl = (!isLocal && !n.is_fttr_onu) ? api.formatHostUrl(n.ip, isOem ? '/' : '/cgi-bin/luci/') : '';
 
-			var bhTone = (n.backhaul_type === 'fttr') ? 'cyan' : (n.backhaul_type === 'wired' ? 'ok' : 'purple');
+			var isOnline = isLocal || (n.online !== false && !n.blocked);
+			var bhTone = !isOnline ? 'muted' : ((n.backhaul_type === 'fttr') ? 'cyan' : (n.backhaul_type === 'wired' ? 'ok' : 'purple'));
 			var badges = [
-				isLocal ? api.pill('accent', n.role === 'master' ? '有线主路由' : '主路由') : api.pill(bhTone, api.backhaulLabel(n.backhaul_type)),
+				isLocal ? api.pill('accent', api.roleLabel(n.role)) : api.pill(bhTone, api.backhaulLabel(n.backhaul_type)),
 				api.pill('muted', api.protoTag(n))
 			];
+
+			if (n.fttr_merged && n.optical_health)
+				badges.push(api.pill(n.optical_health.level, n.optical_health.label));
 
 			if (n.is_fttr_onu && n.optical_health) {
 				badges.push(api.pill(n.optical_health.level, n.optical_health.label));
 			} else if (n.need_re_pair) {
 				badges.push(api.pill('warn', '需重新配对同步'));
 			} else {
-				var txTone = n.tx_status === 'rolled_back' ? 'warn' : (n.online === false ? 'err' : 'ok');
-				var txText = n.tx_status === 'rolled_back' ? '配置已回滚' : (n.online === false ? '离线' : (n.tx_status === 'applying' ? '同步中...' : '已同步'));
+				var txTone = n.blocked ? 'err' : (!isOnline ? 'muted' : (n.tx_status === 'rolled_back' ? 'warn' : (n.tx_status === 'discovered' ? 'warn' : 'ok')));
+				var txText = n.blocked ? '已隔离' : (!isOnline ? '离线' : (n.tx_status === 'rolled_back' ? '配置已回滚' : (n.tx_status === 'applying' ? '同步中...' : (n.tx_status === 'discovered' ? '已发现 / 待同步' : '已同步'))));
 				badges.push(api.pill(txTone, txText));
 			}
 
@@ -547,14 +553,17 @@ return view.extend({
 				var uniStr = (n.fttr_unis || []).map(function(u) {
 					return 'UNI' + u.port + ':' + (u.link ? ((u.speed_mbps || 1000) + 'M') : '未连');
 				}).join(' | ');
-				detailLine = '光距: ' + (n.distance_m != null ? (n.distance_m + 'm') : '-') +
-					' · OLT回光: ' + (n.olt_rx_dbm != null ? (Number(n.olt_rx_dbm).toFixed(1) + 'dBm') : '-') +
+				var hasTx = (n.onu_tx_dbm != null && isFinite(Number(n.onu_tx_dbm)) && Number(n.onu_tx_dbm) > -39.5);
+				var hasOltRx = (n.olt_rx_dbm != null && isFinite(Number(n.olt_rx_dbm)) && Number(n.olt_rx_dbm) > -39.5);
+				detailLine = '光距: ' + (n.distance_m != null && isFinite(Number(n.distance_m)) ? (Number(n.distance_m).toFixed(1) + ' m') : '-') +
+					(hasTx ? (' · 从光猫发光: ' + Number(n.onu_tx_dbm).toFixed(1) + ' dBm') :
+						(hasOltRx ? (' · OLT回光: ' + Number(n.olt_rx_dbm).toFixed(1) + ' dBm') : '')) +
 					(uniStr ? (' · ' + uniStr) : '');
 			} else if (n.role === 'master') {
 				detailLine = '有线主路由模式（本机无线不参与 Mesh 广播）';
 			} else if (isExtAp && (!n.radios || !n.radios.length)) {
 				detailLine = '第三方有线 AP' +
-					(n.backhaul_port ? ('（' + (n.link_port_shared ? '经 ' : '上联 ') + n.backhaul_port + (n.link_port_shared ? ' 共享口' : '') + '）') : '');
+					(n.backhaul_port ? ('（' + (n.link_port_shared ? '经 ' : '上联 ') + String(n.backhaul_port).toUpperCase() + (n.link_port_shared ? ' 共享口' : '') + '）') : '');
 			} else {
 				detailLine = (n.radios || []).map(function(r) {
 					var bTag = (r.subband === '5gh') ? '5G-H' : ((r.subband === '5gl') ? '5G-L' : String(r.band || '2g').toUpperCase());
@@ -562,6 +571,14 @@ return view.extend({
 					var pwrStr = r.txpower_label ? r.txpower_label : ((r.txpower && Number(r.txpower) > 0) ? (r.txpower + 'dBm') : '自动功率');
 					return bTag + ': ' + (r.disabled ? '已关闭' : ('CH ' + r.channel + ' · ' + r.htmode + ' · ' + pwrStr + utilStr));
 				}).join('  |  ') || '等待节点上报无线射频能力...';
+			}
+
+			var fttrMetaLine = '';
+			if (n.fttr_merged) {
+				var mRx = (n.onu_rx_dbm != null && isFinite(Number(n.onu_rx_dbm)) && Number(n.onu_rx_dbm) > -39.5) ? (Number(n.onu_rx_dbm).toFixed(1) + ' dBm') : '-';
+				var mTx = (n.onu_tx_dbm != null && isFinite(Number(n.onu_tx_dbm)) && Number(n.onu_tx_dbm) > -39.5) ? (Number(n.onu_tx_dbm).toFixed(1) + ' dBm') : '';
+				var mDist = (n.distance_m != null && isFinite(Number(n.distance_m))) ? (Number(n.distance_m).toFixed(1) + ' m') : '-';
+				fttrMetaLine = 'FTTR 光回程 · SN: ' + (n.fttr_sn || '-') + ' · 收光 ' + mRx + (mTx ? (' / 发光 ' + mTx) : '') + ' · 光距 ' + mDist;
 			}
 
 			var caps = n.capabilities || {};
@@ -648,9 +665,11 @@ return view.extend({
 				if (canLocate)
 					actions.push(E('button', { 'type': 'button', 'class': 'zmesh-btn zmesh-btn-sm', 'click': function() { self.sendNodeCmd(n, 'locate', '面板灯闪烁定位 (' + dispName + ')', container); } }, '闪灯定位'));
 				if (isTpEasyMesh && n.vendor === 'TP-Link')
-					actions.push(E('span', { 'class': 'zmesh-pill muted', 'title': '该型号入网后原厂固件默认关闭独立 Web 管理页面，参数由主路由统一下发' }, '独立后台不可访问'));
+					actions.push(E('span', { 'class': 'zmesh-pill zmesh-pill-muted', 'title': '该型号入网后原厂固件默认关闭独立 Web 管理页面，参数由主路由统一下发' }, '独立后台不可访问'));
 				else if (nodeAdminUrl)
 					actions.push(E('a', { 'class': 'zmesh-btn zmesh-btn-sm', 'href': nodeAdminUrl, 'target': '_blank', 'rel': 'noopener' }, '打开后台'));
+				if (n.fttr_merged)
+					actions.push(E('a', { 'class': 'zmesh-btn zmesh-btn-sm', 'href': L.url('admin/network/zte-fttr') }, '光路详情'));
 				if (caps.firmware_upgrade && n.online !== false) {
 					actions.push(E('button', {
 						'type': 'button',
@@ -686,9 +705,13 @@ return view.extend({
 				}
 			}
 
-			return E('div', { 'class': 'zmesh-node-card' }, [
+			var dotCls = 'zmesh-status-dot ' + (n.blocked ? 'is-err' : (isOnline ? 'is-online' : 'is-offline'));
+			return E('div', { 'class': 'zmesh-node-card' + (isOnline ? '' : ' is-offline') }, [
 				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-					E('strong', { 'style': 'font-size:14.5px;' }, dispName),
+					E('div', { 'style': 'display:flex;align-items:center;gap:7px;min-width:0;' }, [
+						E('span', { 'class': dotCls, 'title': n.blocked ? '光路已隔离' : (isOnline ? '在线' : '离线') }),
+						E('strong', { 'style': 'font-size:14.5px;' }, dispName)
+					]),
 					E('div', { 'style': 'display:flex;gap:5px;flex-wrap:wrap;' }, badges)
 				]),
 				E('div', { 'class': 'zmesh-sub' },
@@ -698,25 +721,36 @@ return view.extend({
 					fwStatus +
 					ledStatus),
 				portStrip,
+				fttrMetaLine ? E('div', { 'class': 'zmesh-sub', 'style': 'font-family:var(--zmesh-mono);font-size:12px;' }, fttrMetaLine) : '',
 				E('div', { 'style': 'font-size:12.2px;font-family:var(--zmesh-mono);' }, detailLine),
 				E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;' }, actions)
 			]);
 		});
 
+		var isEnabled = !!dash.enabled;
 		var isAgentRole = (dash.role === 'agent');
+		var hasAnyLedCap = nodes.some(function(n) {
+			return !n.is_fttr_onu && n.online !== false && n.capabilities && n.capabilities.led;
+		});
 		return E('div', { 'class': 'zmesh-root' }, [
+			!isEnabled ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+				E('span', {}, 'Mesh 插件当前处于关闭状态（后台进程已停止）。如需管理节点，请前往「无线与组网」勾选「启用 Mesh」总开关并保存。'),
+				E('a', { 'class': 'zmesh-btn zmesh-btn-primary', 'href': L.url('admin/network/zte-mesh/quick') }, '前往开启 Mesh')
+			]) : '',
 			E('div', { 'class': 'zmesh-card' }, [
 				E('div', { 'class': 'zmesh-head' }, [
 					E('div', {}, [
 						E('h3', { 'class': 'zmesh-title' }, '节点管理'),
 						E('div', { 'class': 'zmesh-sub' }, '管理主路由及已接入的 Mesh 子节点，支持网口状态查看、独立信号调节、面板指示灯控制与远程重启')
 					]),
-					!isAgentRole ? E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;' }, [
+					(isEnabled && !isAgentRole && hasAnyLedCap) ? E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;' }, [
 						E('button', { 'type': 'button', 'class': 'zmesh-btn zmesh-btn-sm', 'click': function() { self.sendNodeCmd(null, 'all_leds_on', '全部节点开灯', container); } }, '全部开灯'),
 						E('button', { 'type': 'button', 'class': 'zmesh-btn zmesh-btn-sm', 'click': function() { self.sendNodeCmd(null, 'all_leds_off', '全部节点关灯', container); } }, '全部关灯')
 					]) : ''
 				]),
-				E('div', { 'class': 'zmesh-node-grid' }, cards)
+				!isEnabled ? E('div', { 'class': 'zmesh-sub', 'style': 'padding:8px 0;' }, 'Mesh 服务未启动，暂无节点信息。') :
+					(cards.length ? E('div', { 'class': 'zmesh-node-grid' }, cards) :
+						E('div', { 'class': 'zmesh-sub', 'style': 'padding:8px 0;' }, '正在等待节点状态上报，请稍后刷新。'))
 			])
 		]);
 	},
